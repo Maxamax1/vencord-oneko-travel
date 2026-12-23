@@ -20,7 +20,7 @@ pnpm build --standalone
 
 # Never publish a build that lost the plugin or would update itself from somewhere else
 for plugin in src/userplugins/*/; do
-    name=$(sed -n 's/^    name: "\(.*\)",$/\1/p' "$plugin/index.ts")
+    name=$(sed -n 's/^    name: "\(.*\)",$/\1/p' "$plugin"/index.ts*)
     [[ -n $name ]]
     grep -q "$name" dist/renderer.js
     if [[ -f $plugin/native.ts ]]; then grep -q "$name" dist/patcher.js; fi

@@ -9,6 +9,7 @@
 const SPRITE_URL = "https://raw.githubusercontent.com/adryd325/oneko.js/14bab15a755d0e35cd4ae19c931d96d306f99f42/oneko.gif";
 const TICK_MS = 100;
 const WALK_SPEED = 10;
+const STROLL_SPEED = 6;
 const TRAVEL_SPEED = 24;
 const OUTSIDE = 20;
 const FOLLOW_DELAY_MS = 600;
@@ -40,6 +41,8 @@ export interface Config {
     mode: RoamMode;
     /** average minutes between two visits */
     interval: number;
+    /** walk around on their own instead of chasing the mouse */
+    free: boolean;
 }
 
 type Edge = "left" | "right" | "top" | "bottom";
@@ -59,6 +62,8 @@ class Cat {
     private idleTime = 0;
     private idleAnimation: string | null = null;
     private idleFrame = 0;
+    private strollTarget: Point | null = null;
+    private restUntil = 0;
     private exit: { target: Point; done(): void; } | null = null;
 
     constructor(id: string, tinted: boolean) {
@@ -92,6 +97,7 @@ class Cat {
         this.exit = null;
         this.resetIdle();
         this.idleTime = 0;
+        this.strollTarget = null;
         Object.assign(this, edgePoint(edge, along));
         this.setVisible(true);
         this.render();
@@ -122,7 +128,7 @@ class Cat {
         exit.done();
     }
 
-    tick(mouse: Point | null, offsetX: number) {
+    tick(mouse: Point | null, offsetX: number, free: boolean) {
         this.frameCount++;
 
         if (this.exit) {
@@ -138,6 +144,9 @@ class Cat {
             this.moveTo({ x: clamp(this.x, 60, innerWidth - 60), y: clamp(this.y, 60, innerHeight - 60) }, WALK_SPEED);
             return;
         }
+
+        if (free) return this.stroll();
+        this.strollTarget = null;
 
         const target = mouse && {
             x: clamp(mouse.x + offsetX, 16, innerWidth - 16),
@@ -155,6 +164,35 @@ class Cat {
             return;
         }
         this.moveTo(target, WALK_SPEED);
+    }
+
+    /** Walk to some place, rest there for a while, repeat */
+    private stroll() {
+        if (this.strollTarget) {
+            this.resetIdle();
+            this.idleTime = 0;
+            // The window may have been made smaller on the way
+            this.strollTarget.x = clamp(this.strollTarget.x, 16, innerWidth - 16);
+            this.strollTarget.y = clamp(this.strollTarget.y, 16, innerHeight - 16);
+            if (this.moveTo(this.strollTarget, STROLL_SPEED)) {
+                this.strollTarget = null;
+                this.restUntil = Date.now() + 3000 + Math.random() * 17_000;
+            }
+            return;
+        }
+        // Never wake a sleeping cat
+        if (Date.now() < this.restUntil || this.idleAnimation !== null) return this.idle(40);
+
+        const target = {
+            x: 16 + Math.random() * (innerWidth - 32),
+            y: 16 + Math.random() * (innerHeight - 32)
+        };
+        // Sometimes go right to a wall, where cats like to scratch
+        if (Math.random() < 0.3) {
+            if (Math.random() < 0.5) target.x = Math.random() < 0.5 ? 16 : innerWidth - 16;
+            else target.y = Math.random() < 0.5 ? 16 : innerHeight - 16;
+        }
+        this.strollTarget = target;
     }
 
     remove() {
@@ -178,9 +216,10 @@ class Cat {
         return distance <= speed;
     }
 
-    private idle() {
+    /** @param rarity an idle animation starts every n-th tick on average */
+    private idle(rarity = 200) {
         this.idleTime++;
-        if (this.idleTime > 10 && this.idleAnimation === null && Math.floor(Math.random() * 200) === 0) {
+        if (this.idleTime > 10 && this.idleAnimation === null && Math.floor(Math.random() * rarity) === 0) {
             const options = ["sleeping", "scratchSelf"];
             if (this.x < 32) options.push("scratchWallW");
             if (this.y < 32) options.push("scratchWallN");
@@ -421,8 +460,9 @@ export class CatHouse {
         this.shareGeometry();
         this.decide();
         if (document.hidden) return;
+        const { free } = this.config;
         const spread = this.guest && this.state !== "away" ? SPREAD : 0;
-        if (this.state !== "away") this.home.tick(this.mouse, -spread);
-        this.guest?.tick(this.mouse, spread);
+        if (this.state !== "away") this.home.tick(this.mouse, -spread, free);
+        this.guest?.tick(this.mouse, spread, free);
     };
 }
