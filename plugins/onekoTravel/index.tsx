@@ -11,7 +11,7 @@ import { Logger } from "@utils/Logger";
 import definePlugin, { OptionType, PluginNative } from "@utils/types";
 import { Menu } from "@webpack/common";
 
-import { CatHouse, Config, RoamMode } from "./cats";
+import { CatHouse, Config, Look, RoamMode } from "./cats";
 
 const Native = VencordNative.pluginHelpers.OnekoTravel as PluginNative<typeof import("./native")>;
 const logger = new Logger("OnekoTravel");
@@ -51,40 +51,63 @@ const settings = definePluginSettings({
         stickToMarkers: true,
         onChange: shareConfig
     },
+    playful: {
+        type: OptionType.BOOLEAN,
+        description: "Katzen spielen, kuscheln und putzen sich, wenn beide im selben Fenster sind",
+        default: true,
+        onChange: shareConfig
+    },
     tintPtb: {
         type: OptionType.BOOLEAN,
         description: "Katze aus PTB/Canary sandfarben einfärben, um sie zu unterscheiden",
         default: true,
-        onChange: () => house?.setTint(isTinted())
+        onChange: shareConfig
+    },
+    ptbSize: {
+        type: OptionType.SLIDER,
+        description: "Größe der Katze aus PTB/Canary in Prozent, auch wenn sie zu Besuch ist",
+        markers: [50, 60, 70, 80, 90, 100],
+        default: 80,
+        stickToMarkers: false,
+        onChange: shareConfig
     }
 });
 
 const getConfig = (): Config => ({
     mode: settings.store.roaming as RoamMode,
     interval: settings.store.visitInterval,
-    free: settings.store.movement === "free"
+    free: settings.store.movement === "free",
+    playful: settings.store.playful
 });
 
-const isTinted = () => settings.store.tintPtb && window.GLOBAL_ENV.RELEASE_CHANNEL !== "stable";
+const getLook = (): Look => window.GLOBAL_ENV.RELEASE_CHANNEL === "stable"
+    ? { tinted: false, scale: 1 }
+    : { tinted: settings.store.tintPtb, scale: settings.store.ptbSize / 100 };
 
 // Both clients share one settings file but only read it on startup, so tell the other one directly
 function shareConfig() {
     const config = getConfig();
     house?.setConfig(config);
-    if (house) send({ type: "config", ...config });
+    house?.setLook(getLook());
+    if (house) send({ type: "config", ...config, tintPtb: settings.store.tintPtb, ptbSize: settings.store.ptbSize });
 }
 
 function send(message: any) {
     Native.send(session, message).catch(e => logger.error("Failed to send", e));
 }
 
-function applyPeerConfig({ mode, interval, free }: any) {
-    if (!ROAMING.some(o => o.value === mode) || !(interval >= 1 && interval <= 60) || typeof free !== "boolean") return;
+function applyPeerConfig({ mode, interval, free, playful, tintPtb, ptbSize }: any) {
+    if (!ROAMING.some(o => o.value === mode) || !(interval >= 1 && interval <= 60) || typeof free !== "boolean" || typeof playful !== "boolean") return;
+    if (typeof tintPtb !== "boolean" || !(ptbSize >= 50 && ptbSize <= 100)) return;
     // The other client already saved this. Only update our copy, so that the settings UI and later saves are correct.
     settings.plain.roaming = mode;
     settings.plain.visitInterval = interval;
     settings.plain.movement = free ? "free" : "mouse";
+    settings.plain.playful = playful;
+    settings.plain.tintPtb = tintPtb;
+    settings.plain.ptbSize = ptbSize;
     house?.setConfig(getConfig());
+    house?.setLook(getLook());
 }
 
 async function listen(own: CatHouse) {
@@ -114,10 +137,30 @@ export default definePlugin({
     settings,
 
     toolboxActions() {
-        const { movement, roaming, visitInterval } = settings.use(["movement", "roaming", "visitInterval"]);
+        const { movement, roaming, visitInterval, playful } = settings.use(["movement", "roaming", "visitInterval", "playful"]);
+        const status = house?.status;
 
         return (
             <>
+                {status?.away && (
+                    <Menu.MenuItem id="oneko-travel-home" label="Katze nach Hause rufen" action={() => house?.comeHome()} />
+                )}
+                {status?.linked && !status.away && (
+                    <Menu.MenuItem id="oneko-travel-visit" label="Katze zu Besuch schicken" action={() => house?.visitNow()} />
+                )}
+                {status?.linked && !status.guest && (
+                    <Menu.MenuItem id="oneko-travel-invite" label="Andere Katze einladen" action={() => house?.inviteOther()} />
+                )}
+                {status?.guest && (
+                    <Menu.MenuItem id="oneko-travel-dismiss" label="Besuchskatze heimschicken" action={() => house?.sendGuestHome()} />
+                )}
+                {status && (
+                    <Menu.MenuItem
+                        id="oneko-travel-sleep"
+                        label={status.sleeping ? "Aufwecken" : "Schlafen legen"}
+                        action={() => house?.setSleeping(!status.sleeping)}
+                    />
+                )}
                 <Menu.MenuItem id="oneko-travel-movement" label="Bewegung">
                     {MOVEMENT.map(({ label, value }) => (
                         <Menu.MenuRadioItem
@@ -156,6 +199,12 @@ export default definePlugin({
                         ))}
                     </Menu.MenuItem>
                 )}
+                <Menu.MenuCheckboxItem
+                    id="oneko-travel-playful"
+                    label="Katzen spielen miteinander"
+                    checked={playful}
+                    action={() => { settings.store.playful = !playful; }}
+                />
             </>
         );
     },
@@ -167,7 +216,7 @@ export default definePlugin({
                 body: "Bitte das normale oneko-Plugin deaktivieren, sonst hast du eine Katze zu viel."
             });
         }
-        house = new CatHouse(getConfig(), isTinted(), send);
+        house = new CatHouse(getConfig(), getLook(), send);
         listen(house).catch(e => logger.error("Link failed", e));
     },
 

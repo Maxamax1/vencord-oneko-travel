@@ -5,7 +5,7 @@ on:
         - cron: "17 */2 * * *"
     push:
         branches: [main]
-        paths: [plugins/**, scripts/**, .github/workflows/build.yml]
+        paths: [plugins/**, scripts/**, test/**, .github/workflows/build.yml]
     workflow_dispatch:
 
 permissions:
@@ -70,8 +70,28 @@ jobs:
                   if-no-files-found: error
                   retention-days: 7
 
+    # The two clients talk over a Windows named pipe, so this needs Windows
+    test:
+        needs: prepare
+        if: needs.prepare.outputs.build == 'true'
+        runs-on: windows-latest
+        timeout-minutes: 10
+        defaults:
+            run:
+                working-directory: test
+        steps:
+            - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+              with:
+                  ref: ${{ needs.prepare.outputs.commit }}
+                  persist-credentials: false
+            - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+              with:
+                  node-version: 24
+            - run: npm ci
+            - run: npm test
+
     release:
-        needs: [prepare, build]
+        needs: [prepare, build, test]
         runs-on: ubuntu-latest
         permissions:
             contents: write

@@ -27,7 +27,7 @@ fi
 build=true
 # Also true after a failed build: the released hash is then still an older commit
 if [[ -n ${RELEASED:-} ]] && git cat-file -e "$RELEASED^{commit}" 2>/dev/null &&
-    git diff --quiet "$RELEASED" HEAD -- plugins scripts .github/workflows/build.yml vencord.version; then
+    git diff --quiet "$RELEASED" HEAD -- plugins scripts test .github/workflows/build.yml vencord.version; then
     build=false
 fi
 

@@ -1,0 +1,13 @@
+{
+    "name": "oneko-travel-test",
+    "private": true,
+    "type": "module",
+    "scripts": {
+        "test": "node run.mjs"
+    },
+    "devDependencies": {
+        "electron": "^41.10.7",
+        "esbuild": "^0.28.2",
+        "puppeteer-core": "^26.3.0"
+    }
+}

@@ -3,13 +3,14 @@
 Inoffizieller Build von [Vencord](https://github.com/Vendicated/Vencord) mit dem Plugin **OnekoTravel**:
 Jede Discord-Instanz hat ihre eigene Katze, die optional die andere Instanz besuchen kann (nur Windows).
 Die Katzen jagen der Maus hinterher oder laufen frei herum. Umstellen lässt sich das in den Plugin-Einstellungen oder direkt in der VencordToolbox.
+Treffen sich beide Katzen, spielen sie Fangen, schlafen nebeneinander oder putzen sich.
 
 ## Ablauf
 
 Alle zwei Stunden und bei jeder Plugin-Änderung prüft [die Pipeline](.github/workflows/build.yml), ob es etwas Neues gibt:
 
 1. Der neueste Vencord-Commit wird in `vencord.version` festgehalten.
-2. Vencord wird mit allen Plugins aus `plugins/` geprüft und gebaut.
+2. Vencord wird mit allen Plugins aus `plugins/` geprüft und gebaut. Parallel testet `test/` die Katzen mit zwei echten Electron-Instanzen (lokal: `cd test`, `npm ci`, `npm test`).
 3. Nur wenn das klappt, erscheint ein neues Release. Sonst bleibt der letzte funktionierende Build aktiv.
 
 Der eingebaute Vencord-Updater holt sich neue Builds aus diesem Repo.

@@ -6,6 +6,8 @@
 
 // Sprite table and idle behaviour are based on oneko.js by adryd (MIT): https://github.com/adryd325/oneko.js
 
+import { Play, PlayKind, PLAYS } from "./play";
+
 const SPRITE_URL = "https://raw.githubusercontent.com/adryd325/oneko.js/14bab15a755d0e35cd4ae19c931d96d306f99f42/oneko.gif";
 const TICK_MS = 100;
 const WALK_SPEED = 10;
@@ -13,6 +15,8 @@ const STROLL_SPEED = 6;
 const TRAVEL_SPEED = 24;
 const OUTSIDE = 20;
 const FOLLOW_DELAY_MS = 600;
+/** Cats that chase the mouse only play once it rests this long */
+const MOUSE_REST_MS = 3000;
 /** Two cats in one window sit left and right of the mouse */
 const SPREAD = 40;
 
@@ -43,6 +47,15 @@ export interface Config {
     interval: number;
     /** walk around on their own instead of chasing the mouse */
     free: boolean;
+    /** play with the other cat when both are in the same window */
+    playful: boolean;
+}
+
+/** Belongs to the cat, so it takes this along when visiting */
+export interface Look {
+    tinted: boolean;
+    /** 1 is the original size */
+    scale: number;
 }
 
 type Edge = "left" | "right" | "top" | "bottom";
@@ -52,9 +65,10 @@ interface Geometry { x: number; y: number; w: number; h: number; }
 const OPPOSITE: Record<Edge, Edge> = { left: "right", right: "left", top: "bottom", bottom: "top" };
 const isEdge = (e: any): e is Edge => typeof e === "string" && Object.hasOwn(OPPOSITE, e);
 const isNum = (n: any): n is number => typeof n === "number" && Number.isFinite(n);
+const between = (min: number, max: number) => min + Math.random() * (max - min);
 const clamp = (n: number, min: number, max: number) => Math.max(min, Math.min(n, Math.max(min, max)));
 
-class Cat {
+export class Cat {
     el = document.createElement("div");
     x = 32;
     y = 32;
@@ -62,11 +76,12 @@ class Cat {
     private idleTime = 0;
     private idleAnimation: string | null = null;
     private idleFrame = 0;
+    private sleepFrame = 0;
     private strollTarget: Point | null = null;
     private restUntil = 0;
     private exit: { target: Point; done(): void; } | null = null;
 
-    constructor(id: string, tinted: boolean) {
+    constructor(id: string, look: Look) {
         this.el.id = id;
         this.el.ariaHidden = "true";
         Object.assign(this.el.style, {
@@ -78,13 +93,14 @@ class Cat {
             zIndex: "2147483647",
             backgroundImage: `url(${SPRITE_URL})`
         });
-        this.setTint(tinted);
+        this.setLook(look);
         this.sprite("idle", 0);
         this.render();
         document.body.appendChild(this.el);
     }
 
-    setTint(tinted: boolean) {
+    setLook({ tinted, scale }: Look) {
+        this.el.style.transform = scale === 1 ? "" : `scale(${scale})`;
         this.el.style.filter = tinted ? "sepia(1) saturate(5) hue-rotate(-15deg) brightness(.9)" : "";
     }
 
@@ -128,7 +144,32 @@ class Cat {
         exit.done();
     }
 
-    tick(mouse: Point | null, offsetX: number, free: boolean) {
+    get inside() {
+        return this.x >= 16 && this.y >= 16 && this.x <= innerWidth - 16 && this.y <= innerHeight - 16;
+    }
+
+    /** One step towards target, true once it is reached */
+    walk(target: Point, speed: number) {
+        this.resetIdle();
+        this.idleTime = 0;
+        this.strollTarget = null;
+        return this.moveTo(target, speed);
+    }
+
+    pose(name: string, frame = 0) {
+        this.resetIdle();
+        this.sprite(name, frame);
+    }
+
+    sleep() {
+        const frame = this.sleepFrame++;
+        this.resetIdle();
+        this.sleepFrame = frame + 1;
+        if (frame < 8) this.sprite("tired", 0);
+        else this.sprite("sleeping", Math.floor(frame / 4));
+    }
+
+    tick(mouse: Point | null, offsetX: number, free: boolean, asleep: boolean) {
         this.frameCount++;
 
         if (this.exit) {
@@ -138,12 +179,14 @@ class Cat {
             return;
         }
 
-        const inside = this.x >= 16 && this.y >= 16 && this.x <= innerWidth - 16 && this.y <= innerHeight - 16;
-        if (!inside) {
+        if (!this.inside) {
             // Just arrived, or the window was made smaller
             this.moveTo({ x: clamp(this.x, 60, innerWidth - 60), y: clamp(this.y, 60, innerHeight - 60) }, WALK_SPEED);
             return;
         }
+
+        if (asleep) return this.sleep();
+        this.sleepFrame = 0;
 
         if (free) return this.stroll();
         this.strollTarget = null;
@@ -246,6 +289,7 @@ class Cat {
     private resetIdle() {
         this.idleAnimation = null;
         this.idleFrame = 0;
+        this.sleepFrame = 0;
     }
 
     private sprite(name: string, frame: number) {
@@ -286,18 +330,26 @@ export class CatHouse {
     private sentGeometry = "";
     private mouse: Point | null = null;
     private mouseSentAt = 0;
+    private mouseMovedAt = 0;
     /** Since when the mouse is in the other client, null if it was last seen here */
     private mouseAwaySince: number | null = null;
     private nextVisit = 0;
     private returnAt = 0;
+    /** A visit requested by the user, regardless of the mode */
+    private sentUntil = 0;
+    /** Called home by the user: do not follow the mouse again before it was here */
+    private held = false;
+    private sleeping = false;
+    private play: Play | null = null;
+    private nextPlay = 0;
     private readonly timer: ReturnType<typeof setInterval>;
 
     constructor(
         private config: Config,
-        private tinted: boolean,
+        private look: Look,
         private readonly send: (message: any) => void
     ) {
-        this.home = new Cat("oneko-home", tinted);
+        this.home = new Cat("oneko-home", look);
         this.planVisit();
         document.addEventListener("mousemove", this.onMouseMove);
         document.addEventListener("visibilitychange", this.onVisibility);
@@ -319,9 +371,52 @@ export class CatHouse {
         this.decide();
     }
 
-    setTint(tinted: boolean) {
-        this.tinted = tinted;
-        this.home.setTint(tinted);
+    get status() {
+        return {
+            linked: this.linked,
+            away: this.state !== "home",
+            guest: this.guest !== null,
+            sleeping: this.sleeping
+        };
+    }
+
+    visitNow() {
+        if (!this.linked) return;
+        this.held = false;
+        this.sentUntil = Date.now() + between(1, 3) * 60_000;
+        this.decide();
+    }
+
+    comeHome() {
+        this.sentUntil = 0;
+        this.returnAt = 0;
+        this.held = true;
+        this.decide();
+    }
+
+    /** The cat of the other client decides for itself, so ask it nicely */
+    inviteOther() {
+        this.send({ type: "invite" });
+    }
+
+    sendGuestHome() {
+        this.send({ type: "dismiss" });
+    }
+
+    /** Affects all cats in this window. A sleeping cat does not leave on its own. */
+    setSleeping(sleeping: boolean) {
+        this.sleeping = sleeping;
+        this.play = null;
+        this.planVisit();
+    }
+
+    startPlay(kind: PlayKind) {
+        if (this.guest) this.play = new Play(kind, this.home, this.guest);
+    }
+
+    setLook(look: Look) {
+        this.look = look;
+        this.home.setLook(look);
     }
 
     /** Messages come from another process, so check everything that is used */
@@ -334,6 +429,7 @@ export class CatHouse {
                 break;
             case "down":
                 this.linked = false;
+                this.sentUntil = 0;
                 this.peer = null;
                 this.mouseAwaySince = null;
                 this.guest?.remove();
@@ -353,8 +449,19 @@ export class CatHouse {
             case "visit":
                 if (!isEdge(msg.edge) || !isNum(msg.along)) break;
                 this.guest?.remove();
-                this.guest = new Cat("oneko-guest", msg.tinted === true);
+                this.guest = new Cat("oneko-guest", {
+                    tinted: msg.tinted === true,
+                    scale: isNum(msg.scale) ? clamp(msg.scale, 0.5, 1) : 1
+                });
                 this.guest.enter(msg.edge, this.fromScreen(msg.edge, msg.along));
+                this.play = null;
+                this.nextPlay = Date.now() + between(5, 10) * 1000;
+                break;
+            case "invite":
+                this.visitNow();
+                break;
+            case "dismiss":
+                this.comeHome();
                 break;
             case "recall":
                 if (this.guest) this.walkOut(this.guest, "back", () => {
@@ -373,16 +480,18 @@ export class CatHouse {
     private decide() {
         const now = Date.now();
         const { mode } = this.config;
-        const wantsAway = this.linked && (
+        const isHome = this.state === "home";
+        const roams = !(isHome && this.sleeping) && (
             mode === "follow"
-                ? this.mouseAwaySince !== null && now - this.mouseAwaySince >= FOLLOW_DELAY_MS
-                : mode === "visits" && (this.state === "home" ? now >= this.nextVisit : now < this.returnAt)
+                ? !this.held && this.mouseAwaySince !== null && now - this.mouseAwaySince >= FOLLOW_DELAY_MS
+                : mode === "visits" && (isHome ? now >= this.nextVisit : now < this.returnAt)
         );
+        const wantsAway = this.linked && (now < this.sentUntil || roams);
 
         if (wantsAway && this.state === "home" && this.peer) {
             this.state = "leaving";
             // One to three minutes, but never longer than the pause between visits
-            this.returnAt = now + Math.min(1 + Math.random() * 2, this.config.interval) * 60_000;
+            this.returnAt = this.sentUntil || now + Math.min(between(1, 3), this.config.interval) * 60_000;
             this.walkOut(this.home, "visit", () => {
                 this.state = "away";
                 this.home.setVisible(false);
@@ -399,6 +508,7 @@ export class CatHouse {
     private arrivedHome() {
         this.state = "home";
         this.recalled = false;
+        this.sentUntil = 0;
         this.planVisit();
     }
 
@@ -412,7 +522,7 @@ export class CatHouse {
         cat.leave(edge, () => {
             const along = edge === "left" || edge === "right" ? screenY + cat.y : screenX + cat.x;
             gone();
-            this.send({ type, edge: OPPOSITE[edge], along, tinted: this.tinted });
+            this.send({ type, edge: OPPOSITE[edge], along, ...this.look });
         });
     }
 
@@ -443,7 +553,10 @@ export class CatHouse {
     private onMouseMove = (e: MouseEvent) => {
         this.mouse = { x: e.clientX, y: e.clientY };
         this.mouseAwaySince = null;
+        this.held = false;
         const now = Date.now();
+        this.mouseMovedAt = now;
+        if (!this.config.free) this.play = null;
         if (this.linked && now - this.mouseSentAt > 250) {
             this.mouseSentAt = now;
             this.send({ type: "mouse" });
@@ -456,13 +569,34 @@ export class CatHouse {
         this.guest?.finishExit();
     };
 
+    /** Returns whether both cats were taken care of */
+    private playTogether() {
+        const { home, guest } = this;
+        if (!this.config.playful || this.sleeping || !guest || this.state !== "home" || guest.leaving || !guest.inside || !home.inside) {
+            this.play = null;
+            return false;
+        }
+
+        const now = Date.now();
+        if (!this.play) {
+            if (now < this.nextPlay || (!this.config.free && now - this.mouseMovedAt < MOUSE_REST_MS)) return false;
+            this.startPlay(PLAYS[Math.floor(Math.random() * PLAYS.length)]);
+        }
+        if (this.play?.tick()) {
+            this.play = null;
+            this.nextPlay = now + between(15, 40) * 1000;
+        }
+        return true;
+    }
+
     private tick = () => {
         this.shareGeometry();
         this.decide();
         if (document.hidden) return;
+        if (this.playTogether()) return;
         const { free } = this.config;
         const spread = this.guest && this.state !== "away" ? SPREAD : 0;
-        if (this.state !== "away") this.home.tick(this.mouse, -spread, free);
-        this.guest?.tick(this.mouse, spread, free);
+        if (this.state !== "away") this.home.tick(this.mouse, -spread, free, this.sleeping);
+        this.guest?.tick(this.mouse, spread, free, this.sleeping);
     };
 }
