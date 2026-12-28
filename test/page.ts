@@ -5,7 +5,7 @@ const native = (method: string, ...args: any[]) => ipcRenderer.invoke("native:" 
 const config: Config = { mode: "off", interval: 10, free: false, playful: false };
 
 let session = 0;
-const house = new CatHouse(config, { tinted: false, scale: 1 }, message => native("send", session, message));
+const house = new CatHouse(config, { tinted: false, scale: 1 }, message => native("send", session, message), state => { (window as any).savedBowl = state; });
 
 Object.assign(window, {
     house,

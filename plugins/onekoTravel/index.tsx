@@ -4,16 +4,20 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
+import * as DataStore from "@api/DataStore";
 import { showNotification } from "@api/Notifications";
 import { isPluginEnabled } from "@api/PluginManager";
 import { definePluginSettings } from "@api/Settings";
 import { Logger } from "@utils/Logger";
 import definePlugin, { OptionType, PluginNative } from "@utils/types";
-import { Menu } from "@webpack/common";
+import { Menu, showToast } from "@webpack/common";
 
+import { BowlState, PORTIONS } from "./bowl";
 import { CatHouse, Config, Look, RoamMode } from "./cats";
 
 const Native = VencordNative.pluginHelpers.OnekoTravel as PluginNative<typeof import("./native")>;
+// Stored per client, unlike the settings
+const BOWL_KEY = "OnekoTravel_bowl";
 const logger = new Logger("OnekoTravel");
 
 let house: CatHouse | null = null;
@@ -96,6 +100,16 @@ function send(message: any) {
     Native.send(session, message).catch(e => logger.error("Failed to send", e));
 }
 
+function saveBowl(state: BowlState | null) {
+    (state ? DataStore.set(BOWL_KEY, state) : DataStore.del(BOWL_KEY))
+        .catch(e => logger.error("Failed to save the bowl", e));
+}
+
+async function restoreBowl(own: CatHouse) {
+    const state = await DataStore.get<BowlState>(BOWL_KEY);
+    if (state && house === own && !own.status.bowl) own.placeBowl(state);
+}
+
 function applyPeerConfig({ mode, interval, free, playful, tintPtb, ptbSize }: any) {
     if (!ROAMING.some(o => o.value === mode) || !(interval >= 1 && interval <= 60) || typeof free !== "boolean" || typeof playful !== "boolean") return;
     if (typeof tintPtb !== "boolean" || !(ptbSize >= 50 && ptbSize <= 100)) return;
@@ -161,6 +175,24 @@ export default definePlugin({
                         action={() => house?.setSleeping(!status.sleeping)}
                     />
                 )}
+                {status && !status.bowl && (
+                    <Menu.MenuItem
+                        id="oneko-travel-bowl-place"
+                        label="Fressnapf aufstellen"
+                        action={() => {
+                            const bowl = { x: 0.5, y: 0.75, portions: PORTIONS };
+                            house?.placeBowl(bowl);
+                            saveBowl(bowl);
+                            showToast({ text: "Napf ziehen zum Verschieben, anklicken zum Füllen" });
+                        }}
+                    />
+                )}
+                {status?.bowl && (
+                    <>
+                        <Menu.MenuItem id="oneko-travel-bowl-fill" label="Fressnapf füllen" action={() => house?.fillBowl()} />
+                        <Menu.MenuItem id="oneko-travel-bowl-remove" label="Fressnapf wegräumen" action={() => house?.removeBowl()} />
+                    </>
+                )}
                 <Menu.MenuItem id="oneko-travel-movement" label="Bewegung">
                     {MOVEMENT.map(({ label, value }) => (
                         <Menu.MenuRadioItem
@@ -216,7 +248,8 @@ export default definePlugin({
                 body: "Bitte das normale oneko-Plugin deaktivieren, sonst hast du eine Katze zu viel."
             });
         }
-        house = new CatHouse(getConfig(), getLook(), send);
+        house = new CatHouse(getConfig(), getLook(), send, saveBowl);
+        restoreBowl(house).catch(e => logger.error("Failed to restore the bowl", e));
         listen(house).catch(e => logger.error("Link failed", e));
     },
 

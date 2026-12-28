@@ -6,6 +6,7 @@
 
 // Sprite table and idle behaviour are based on oneko.js by adryd (MIT): https://github.com/adryd325/oneko.js
 
+import { Bowl, BowlState } from "./bowl";
 import { Play, PlayKind, PLAYS } from "./play";
 
 const SPRITE_URL = "https://raw.githubusercontent.com/adryd325/oneko.js/14bab15a755d0e35cd4ae19c931d96d306f99f42/oneko.gif";
@@ -13,6 +14,9 @@ const TICK_MS = 100;
 const WALK_SPEED = 10;
 const STROLL_SPEED = 6;
 const TRAVEL_SPEED = 24;
+const HUNGRY_SPEED = 12;
+/** Ticks a cat needs for one portion */
+const MEAL_TICKS = 60;
 const OUTSIDE = 20;
 const FOLLOW_DELAY_MS = 600;
 /** Cats that chase the mouse only play once it rests this long */
@@ -77,6 +81,9 @@ export class Cat {
     private idleAnimation: string | null = null;
     private idleFrame = 0;
     private sleepFrame = 0;
+    /** Cats are usually a bit peckish when they arrive somewhere */
+    hungryAt = Date.now() + between(0.5, 2) * 60_000;
+    private mealTicks = 0;
     private strollTarget: Point | null = null;
     private restUntil = 0;
     private exit: { target: Point; done(): void; } | null = null;
@@ -159,6 +166,28 @@ export class Cat {
     pose(name: string, frame = 0) {
         this.resetIdle();
         this.sprite(name, frame);
+    }
+
+    /** Go to the bowl and eat a portion if hungry. Returns whether the cat is busy with that. */
+    eat(bowl: Bowl | null, side: "left" | "right") {
+        if (!bowl?.portions || Date.now() < this.hungryAt || this.exit || !this.inside) {
+            this.mealTicks = 0;
+            return false;
+        }
+
+        const target = { x: bowl.x + (side === "left" ? -30 : 30), y: bowl.y - 5 };
+        if (!this.walk(target, HUNGRY_SPEED)) return true;
+
+        // Head down, looking up every now and then
+        if (this.mealTicks % 14 < 11) this.pose(side === "left" ? "E" : "W", 1);
+        else this.pose("idle");
+
+        if (++this.mealTicks >= MEAL_TICKS) {
+            this.mealTicks = 0;
+            this.hungryAt = Date.now() + between(3, 8) * 60_000;
+            bowl.takePortion();
+        }
+        return true;
     }
 
     sleep() {
@@ -342,12 +371,14 @@ export class CatHouse {
     private sleeping = false;
     private play: Play | null = null;
     private nextPlay = 0;
+    private bowl: Bowl | null = null;
     private readonly timer: ReturnType<typeof setInterval>;
 
     constructor(
         private config: Config,
         private look: Look,
-        private readonly send: (message: any) => void
+        private readonly send: (message: any) => void,
+        private readonly saveBowl: (state: BowlState | null) => void
     ) {
         this.home = new Cat("oneko-home", look);
         this.planVisit();
@@ -363,6 +394,8 @@ export class CatHouse {
         this.home.remove();
         this.guest?.remove();
         this.guest = null;
+        this.bowl?.remove();
+        this.bowl = null;
     }
 
     setConfig(config: Config) {
@@ -376,7 +409,8 @@ export class CatHouse {
             linked: this.linked,
             away: this.state !== "home",
             guest: this.guest !== null,
-            sleeping: this.sleeping
+            sleeping: this.sleeping,
+            bowl: this.bowl !== null
         };
     }
 
@@ -408,6 +442,25 @@ export class CatHouse {
         this.sleeping = sleeping;
         this.play = null;
         this.planVisit();
+    }
+
+    /** Put up a bowl. Every client has its own one. */
+    placeBowl(state: Partial<BowlState> = {}) {
+        this.bowl?.remove();
+        this.bowl = new Bowl(state, this.saveBowl, () => {
+            this.home.hungryAt = 0;
+            if (this.guest) this.guest.hungryAt = 0;
+        });
+    }
+
+    fillBowl() {
+        this.bowl?.fill();
+    }
+
+    removeBowl() {
+        this.bowl?.remove();
+        this.bowl = null;
+        this.saveBowl(null);
     }
 
     startPlay(kind: PlayKind) {
@@ -593,10 +646,16 @@ export class CatHouse {
         this.shareGeometry();
         this.decide();
         if (document.hidden) return;
-        if (this.playTogether()) return;
+
+        // Food is more important than playing or the mouse
+        const homeEats = !this.sleeping && this.state !== "away" && this.home.eat(this.bowl, "left");
+        const guestEats = !this.sleeping && !!this.guest?.eat(this.bowl, "right");
+        if (homeEats || guestEats) this.play = null;
+        else if (this.playTogether()) return;
+
         const { free } = this.config;
         const spread = this.guest && this.state !== "away" ? SPREAD : 0;
-        if (this.state !== "away") this.home.tick(this.mouse, -spread, free, this.sleeping);
-        this.guest?.tick(this.mouse, spread, free, this.sleeping);
+        if (this.state !== "away" && !homeEats) this.home.tick(this.mouse, -spread, free, this.sleeping);
+        if (!guestEats) this.guest?.tick(this.mouse, spread, free, this.sleeping);
     };
 }

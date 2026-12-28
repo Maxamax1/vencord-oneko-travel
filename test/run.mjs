@@ -263,8 +263,65 @@ async function behaviour() {
     await eventually("guest can leave while playing", async () => await allHome(a, b)() && !(await b.state()).play);
 }
 
+async function feeding() {
+    const { launchA, launchB } = pair("feeding", 180, 260);
+    const [a, b] = await Promise.all([launchA(), launchB()]);
+    await eventually("feeding: linked", linked(a, b));
+    const saved = () => b.do(() => window.savedBowl);
+    const center = () => b.do(() => [house.bowl.x, house.bowl.y]);
+
+    await b.do(() => house.placeBowl({ x: 0.5, y: 0.75, portions: 0 }));
+    const [x, y] = await center();
+    await b.page.mouse.move(x, y);
+    await b.page.mouse.down();
+    await b.page.mouse.move(x - 60, y - 50, { steps: 5 });
+    await b.page.mouse.up();
+    const moved = await center();
+    const state = await saved();
+    report(moved.join() === [x - 60, y - 50].join() && state.portions === 0 && Math.abs(state.x * 500 - moved[0]) < 1, "bowl: dragging moves it and does not fill it", moved.join("/"));
+
+    await a.do(() => house.visitNow());
+    await eventually("feeding: both cats in one window", async () => (await b.state()).settled);
+    await b.do(() => { house.home.hungryAt = house.guest.hungryAt = Infinity; });
+    await b.configure({ playful: true });
+    await b.do(() => house.startPlay("chase"));
+
+    await b.page.mouse.click(...moved);
+    report((await saved()).portions === 4, "bowl: clicking fills it");
+    await eventually("both cats eat, one on each side", () => b.do(() => {
+        const { bowl, home, guest } = house;
+        return !house.play && home.mealTicks > 5 && guest.mealTicks > 5 && home.x < bowl.x && guest.x > bowl.x;
+    }));
+    // Moving the mouse must not lure them away
+    await b.mouse(20, 20);
+    await sleep(300);
+    await b.page.screenshot({ path: join(out, "bowl.png") });
+    await eventually("each of them eats one portion", async () => (await saved()).portions === 2);
+    await sleep(500);
+    report(await b.do(() => !house.home.mealTicks && !house.guest.mealTicks), "full cats stop eating");
+
+    await b.do(() => { house.bowl.takePortion(); house.home.hungryAt = house.guest.hungryAt = 0; });
+    await eventually("last portion is eaten", async () => (await saved()).portions === 0);
+    await sleep(300);
+    report(await b.do(() => !house.home.mealTicks && !house.guest.mealTicks), "empty bowl is ignored");
+
+    await b.do(() => { house.setSleeping(true); house.fillBowl(); });
+    await sleep(1000);
+    report(await b.do(() => !house.home.mealTicks && house.home.sleepFrame > 5), "sleeping cat does not eat");
+    await b.do(() => { house.setSleeping(false); });
+    await eventually("feeding: guest is eating again", () => b.do(() => house.guest.mealTicks > 5));
+    await a.do(() => house.comeHome());
+    await eventually("guest can leave while eating", allHome(a, b));
+
+    await b.do(() => house.placeBowl({ x: 0, y: 1, portions: 3 }));
+    const [cornerX, cornerY] = await center();
+    report(cornerX >= 46 && cornerY <= 384, "bowl in the corner stays reachable", `${cornerX}/${cornerY}`);
+    await b.do(() => house.removeBowl());
+    report(await saved() === null && await b.do(() => !document.querySelector("#oneko-bowl")), "bowl can be removed");
+}
+
 try {
-    await Promise.all([travel(), commands(), behaviour()]);
+    await Promise.all([travel(), commands(), behaviour(), feeding()]);
 } catch (e) {
     console.error(e);
     failed = true;

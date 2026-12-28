@@ -4,6 +4,7 @@ Inoffizieller Build von [Vencord](https://github.com/Vendicated/Vencord) mit dem
 Jede Discord-Instanz hat ihre eigene Katze, die optional die andere Instanz besuchen kann (nur Windows).
 Die Katzen jagen der Maus hinterher oder laufen frei herum. Umstellen lässt sich das in den Plugin-Einstellungen oder direkt in der VencordToolbox.
 Treffen sich beide Katzen, spielen sie Fangen, schlafen nebeneinander oder putzen sich.
+Pro Discord lässt sich ein Fressnapf aufstellen: ziehen zum Verschieben, anklicken zum Füllen.
 
 ## Ablauf
 
